@@ -154,7 +154,9 @@ struct Window : Draw {
         if (!overrideMode) mode = original;
         path = std::move(full);
         name = std::filesystem::path(path).filename().wstring();
-        media = supports(path);
+        // After a failed first decode, Follow and F5 must keep refreshing raw
+        // rows. A new Open or drop is the explicit request to retry a codec.
+        if (!refreshFile) media = supports(path);
         count = 0;
         status.clear();
         hit = -1;

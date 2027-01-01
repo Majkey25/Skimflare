@@ -82,6 +82,14 @@ try {
     Test-Preview 'mislabeled.pdf' {
         param($h)
         Start-Sleep -Milliseconds 1000
+        Save-Preview $h 'decode-failed.png'
+        Send-PreviewKey $h 116
+        Start-Sleep -Milliseconds 650
+        Save-Preview $h 'fallback-refreshed.png'
+        if ((Get-FileHash (Join-Path $Lab 'decode-failed.png')).Hash -eq
+            (Get-FileHash (Join-Path $Lab 'fallback-refreshed.png')).Hash) {
+            throw 'F5 retried the same failed PDF decoder instead of refreshing plain text'
+        }
         Send-PreviewKey $h 69
         Start-Sleep -Milliseconds 300
         Save-Preview $h 'fallback.png'

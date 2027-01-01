@@ -21,7 +21,13 @@ struct File {
     HANDLE handle;
     BY_HANDLE_FILE_INFORMATION info{};
 
-    explicit File(const std::wstring& path) : handle(CreateFileW(path.c_str(), GENERIC_READ,
+    static std::wstring absoluteName(const std::wstring& path) {
+        if (path.size() < MAX_PATH || path.starts_with(L"\\\\?\\") || path.starts_with(L"\\\\.\\")) return path;
+        if (path.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + path.substr(2);
+        return L"\\\\?\\" + path;
+    }
+
+    explicit File(const std::wstring& path) : handle(CreateFileW(absoluteName(path).c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_OVERLAPPED, nullptr)) {
         if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK ||

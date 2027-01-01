@@ -11,7 +11,7 @@ exact text, ASCII case-insensitive search, hex bytes and byte offsets.
 Ctrl + G jumps to a decimal or hexadecimal position, for example 0x1000.
 Press End for the tail, H for hex or Esc to close. Use arrows for PDF pages.
 If Windows reports a missing MSVCP140 or VCRUNTIME140 DLL, install Microsoft's
-x64 Visual C++ Redistributable from https://aka.ms/vs/17/release/vc_redist.x64.exe
+x64 Visual C++ Redistributable from https://aka.ms/vc14/vc_redist.x64.exe
 Close the preview and run ./setup.ps1 -Uninstall to remove the integration.
 
 The binary and installer are unsigned. Check SHA256SUMS.txt on the release.

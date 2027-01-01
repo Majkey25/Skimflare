@@ -13,7 +13,9 @@ function Save-Preview([IntPtr] $Window, [string] $File) {
     try {
         if (!$ok) {throw 'PrintWindow failed'}
         if ($bmp.GetPixel(2,2).ToArgb() -eq $bmp.GetPixel(2,$bmp.Height-2).ToArgb()) {throw "Empty frame for $File"}
-        if ($File -in @('last.png','find.png','continuous.png','warn.png','fold.png','bytes.png','goto.png','split.png','utf16.png','rotated.png','long.png','backward.png','replaced.png')) {
+        if ($File -in @('last.png','find.png','continuous.png','warn.png','fold.png','bytes.png','goto.png',
+                         'split.png','utf16.png','rotated.png','long.png','backward.png','replaced.png',
+                         'offset.png','fallback.png','bom.png','utf16-after-hex.png')) {
             $found=$false
             for ($y=108; $y -lt $bmp.Height-45; $y++){
                 if (($bmp.GetPixel(1,$y).ToArgb() -band 0xffffff) -eq 0x66e1cc){ $found=$true;break }
@@ -49,7 +51,7 @@ function Test-Preview([string]$File, [scriptblock]$Test) {
         if (!$p.HasExited) {
             $handle=[PreviewTest]::Find($p.Id)
             if ($handle -ne [IntPtr]::Zero) { [void][PreviewTest]::PostMessage($handle,16,0,0) }
-            if (!$p.WaitForExit(5000)) {$p.Kill(); $p.WaitForExit(); throw "Unresponsive preview for $File, handle $handle"}
+            if (!$p.WaitForExit(2500)) {$p.Kill(); $p.WaitForExit(); throw "Unresponsive preview for $File, handle $handle"}
         }
         $p.Dispose()
     }
@@ -70,6 +72,20 @@ function Switch-PreviewMode([IntPtr] $Window) {
 }
 $previous=[PreviewTest]::SetThreadDpiAwarenessContext(-4)
 try {
+    Test-Preview 'two-byte.log' {
+        param($h)
+        Send-PreviewKey $h 114
+        1..3 | ForEach-Object { Switch-PreviewMode $h }
+        Set-PreviewQuery $h '1'
+        Save-Preview $h 'offset.png'
+    }
+    Test-Preview 'mislabeled.pdf' {
+        param($h)
+        Start-Sleep -Milliseconds 1000
+        Send-PreviewKey $h 69
+        Start-Sleep -Milliseconds 300
+        Save-Preview $h 'fallback.png'
+    }
     Test-Preview 'events-5120.log' {
         param($h)
         Save-Preview $h 'start.png'
@@ -120,6 +136,7 @@ try {
         Start-Sleep -Milliseconds 900
         Save-Preview $h 'pdf.png'
         Send-PreviewKey $h 39
+        1..5 | ForEach-Object { [void][PreviewTest]::PostMessage($h,256,39,0) }
         Start-Sleep -Milliseconds 400
         Save-Preview $h 'pdf2.png'
     }
@@ -135,6 +152,12 @@ try {
         Send-PreviewKey $h 114
         Set-PreviewQuery $h 'Čechy 🐈'
         Save-Preview $h 'utf16.png'
+        1..2 | ForEach-Object { Switch-PreviewMode $h }
+        Set-PreviewQuery $h 'ff fe'
+        Save-Preview $h 'bom.png'
+        1..2 | ForEach-Object { Switch-PreviewMode $h }
+        Set-PreviewQuery $h 'Čechy 🐈'
+        Save-Preview $h 'utf16-after-hex.png'
     }
     Test-Preview 'boundary.log' {
         param($h)

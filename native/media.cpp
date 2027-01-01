@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <windows.h>
 
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.Foundation.h>
@@ -58,8 +60,24 @@ std::string describe(const winrt::hresult_error& e) {
     return message.empty() ? code : message + " (" + code + ")";
 }
 
-IRandomAccessStream render_page(const StorageFile& file, unsigned request, Picture& out) {
-    const auto doc = PdfDocument::LoadFromFileAsync(file).get();
+// WinRT cancellation is cooperative. A codec may call Completed after the next
+// request has started, so the callback owns the event and no viewer state.
+template<typename Operation>
+auto finish(const Operation& op, const std::atomic_bool& cancelled) {
+    auto done = std::make_shared<winrt::handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!*done) throw std::runtime_error("Cannot wait for the media decoder.");
+    op.Completed([done](auto const&, auto) { SetEvent(done->get()); });
+    while (!cancelled.load()) {
+        auto state = WaitForSingleObject(done->get(), 40);
+        if (state == WAIT_OBJECT_0) return op.GetResults();
+        if (state != WAIT_TIMEOUT) break;
+    }
+    op.Cancel();
+    throw std::runtime_error("Media request cancelled.");
+}
+
+IRandomAccessStream render_page(const StorageFile& file, unsigned request, Picture& out, const std::atomic_bool& cancelled) {
+    const auto doc = finish(PdfDocument::LoadFromFileAsync(file), cancelled);
     out.pages = doc.PageCount();
     check(out.pages > 0);
     out.page = std::min(request, out.pages - 1);
@@ -77,19 +95,19 @@ IRandomAccessStream render_page(const StorageFile& file, unsigned request, Pictu
     options.DestinationHeight(pixels(size.Height));
 
     InMemoryRandomAccessStream stream;
-    page.RenderToStreamAsync(stream, options).get();
+    finish(page.RenderToStreamAsync(stream, options), cancelled);
     page.Close();
     stream.Seek(0);
     return stream;
 }
 
-Picture load(const std::wstring& path, unsigned request) {
-    const auto file = StorageFile::GetFileFromPathAsync(path).get();
+Picture load(const std::wstring& path, unsigned request, const std::atomic_bool& cancelled) {
+    const auto file = finish(StorageFile::GetFileFromPathAsync(path), cancelled);
     const bool pdf = extension(path) == L"pdf";
     Picture out;
-    const IRandomAccessStream input = pdf ? render_page(file, request, out) : file.OpenReadAsync().get();
+    const IRandomAccessStream input = pdf ? render_page(file, request, out, cancelled) : finish(file.OpenReadAsync(), cancelled);
 
-    const auto decoder = BitmapDecoder::CreateAsync(input).get();
+    const auto decoder = finish(BitmapDecoder::CreateAsync(input), cancelled);
     const uint32_t x = decoder.PixelWidth(), y = decoder.PixelHeight();
     check(x > 0 && y > 0 && uint64_t{x} * y <= max_pixels);
     const double scale = std::min(image_side / std::max(x, y), 1.);
@@ -102,12 +120,9 @@ Picture load(const std::wstring& path, unsigned request) {
     transform.ScaledWidth(w);
     transform.ScaledHeight(h);
     transform.InterpolationMode(BitmapInterpolationMode::Fant);
-    const auto pixels = decoder
-                            .GetPixelDataAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, transform,
-                                               ExifOrientationMode::RespectExifOrientation,
-                                               ColorManagementMode::DoNotColorManage)
-                            .get()
-                            .DetachPixelData();
+    const auto pixels = finish(decoder.GetPixelDataAsync(BitmapPixelFormat::Bgra8,
+        BitmapAlphaMode::Premultiplied, transform, ExifOrientationMode::RespectExifOrientation,
+        ColorManagementMode::DoNotColorManage), cancelled).DetachPixelData();
 
     // The transform size is set before EXIF orientation, which can swap the sides.
     const uint32_t ow = decoder.OrientedPixelWidth(), oh = decoder.OrientedPixelHeight();
@@ -130,7 +145,7 @@ bool supports(const std::wstring& path) {
     return std::ranges::find(known, extension(path)) != std::end(known);
 }
 
-Picture decode(const std::wstring& path, unsigned request) {
+Picture decode(const std::wstring& path, unsigned request, const std::atomic_bool& cancelled) {
     // The factory cache belongs to the process. Overlapping calls could leave a stale factory in it.
     static std::mutex mutex;
     const std::lock_guard lock(mutex);
@@ -140,7 +155,7 @@ Picture decode(const std::wstring& path, unsigned request) {
         const Apartment apartment;
         // WinRT errors hold COM objects, so release them before the apartment closes.
         try {
-            return load(path, request);
+            return load(path, request, cancelled);
         } catch (const winrt::hresult_error& e) {
             error = describe(e);
         }

@@ -63,6 +63,15 @@ if ($Uninstall) {
     return
 }
 if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Put setup.ps1 next to Skimflare.exe.' }
+# Check before replacing a working installation. Uninstall never needs this runtime.
+if (![Environment]::Is64BitOperatingSystem) { throw 'Skimflare requires x64 Windows.' }
+$system = if ([Environment]::Is64BitProcess) { [Environment]::SystemDirectory } else { Join-Path $env:windir 'Sysnative' }
+foreach ($dll in 'MSVCP140.dll','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
+    $runtime = Get-Item -LiteralPath (Join-Path $system $dll) -ErrorAction SilentlyContinue
+    if (!$runtime -or [version]::new($runtime.VersionInfo.FileMajorPart,$runtime.VersionInfo.FileMinorPart) -lt [version]'14.40') {
+        throw "Missing or outdated $dll. Install the Microsoft Visual C++ x64 Redistributable from https://aka.ms/vc14/vc_redist.x64.exe and run setup again."
+    }
+}
 $hash = (Get-FileHash -LiteralPath $source).Hash
 # Assemble a clean install in a sibling folder. On an upgrade the receipt accepts
 # both builds until the binary switches. All renames stay on the same volume.

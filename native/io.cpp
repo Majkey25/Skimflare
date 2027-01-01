@@ -13,7 +13,17 @@ extern "C" int win_read(uint64_t raw, int64_t pos, int size, uint8_t* buf, size_
         ov.hEvent = t.event;
         DWORD n = 0;
         if (!ReadFile(t.file, buf + used, size - used, &n, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(t.file, &ov, &n, TRUE)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_HANDLE_EOF) break;
+            if (error != ERROR_IO_PENDING) return -1;
+            // Cancel just this worker's read. Drain it before freeing the OVERLAPPED
+            // and its buffer, even if the driver races cancellation with completion.
+            if (t.cancel) {
+                while (WaitForSingleObject(t.event, 40) == WAIT_TIMEOUT) {
+                    if (t.cancel->load()) { CancelIoEx(t.file, &ov); break; }
+                }
+            }
+            if (!GetOverlappedResult(t.file, &ov, &n, TRUE)) {
                 if (GetLastError() == ERROR_HANDLE_EOF) break;
                 return -1;
             }

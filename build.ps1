@@ -14,7 +14,7 @@ try {
         if ($line -match '^const CMD_(\w+): i32 = (\d+)$') { "    $($Matches[1]) = $($Matches[2])," }
     }
     @('enum class Command {') + $commands + @('};') | Set-Content out/commands.h -Encoding ascii
-    cl.exe /nologo /c /std:c++20 /utf-8 /EHsc /O2 /MD /W4 /WX /MP2 /DNOMINMAX /DUNICODE /D_UNICODE /Iout /Foout\ native/window.cpp native/io.cpp native/media.cpp native/paint.cpp
+    cl.exe /nologo /c /std:c++20 /utf-8 /EHsc /O2 /MD /W4 /WX /MP2 /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR /DNOMINMAX /DUNICODE /D_UNICODE /Iout /Foout\ native/window.cpp native/io.cpp native/media.cpp native/paint.cpp
     if ($LASTEXITCODE) { throw 'Windows adapter failed' }
     lib.exe /nologo /out:vendor/lib/SkimNative.lib out/window.obj out/io.obj out/media.obj out/paint.obj
     if ($LASTEXITCODE) { throw 'Windows library failed' }

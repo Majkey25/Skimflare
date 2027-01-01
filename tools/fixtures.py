@@ -33,6 +33,8 @@ def generate(folder):
     # One match straddles both the first forward block and the first reverse block.
     (folder/'boundary.log').write_bytes(b'a' * (262144 - 2) + b'ERROR' + b'b' * (262144 - 3))
     (folder/'single-line.log').write_bytes(b'a' * 1048576 + b'ERROR')
+    (folder/'two-byte.log').write_bytes('é'.encode())
+    (folder/'mislabeled.pdf').write_bytes(b'ERROR this is text')
     (folder/'Zkouška 東京.log').write_bytes(('Jižní Čechy 🐈\r\n'*240+'KONEC').encode('utf-16'))
     (folder/'archive.bin').write_bytes(bytes(range(256))*10)
     pdf=bytearray(b'%PDF-1.4\n')

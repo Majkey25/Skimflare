@@ -18,7 +18,8 @@ std::wstring choose(HWND owner) {
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = DWORD(path.size());
     dialog.lpstrFilter = L"All files\0*.*\0";
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
+                   OFN_EXPLORER | OFN_DONTADDTORECENT;
     if (!GetOpenFileNameW(&dialog)) return {};
     path.resize(wcslen(path.c_str()));
     return path;
@@ -52,7 +53,13 @@ struct Window : Draw {
         tones = levels.data();
         text = content.get();
     }
-    ~Window() { if (font) DeleteObject(font); }
+    ~Window() {
+        if (IsWindow(hwnd)) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+        }
+        if (font) DeleteObject(font);
+    }
 
     int d(int n) const { return (n * dpi + 48) / 96; }
     void redraw() { InvalidateRect(hwnd, nullptr, FALSE); }
@@ -106,11 +113,12 @@ struct Window : Draw {
     }
 
     void render(unsigned index) {
+        if (loading) return;
         loading = true;
-        status.clear();
-        worker.submit([source = path, index](const auto&) {
+        status = L"Rendering…";
+        worker.submit([source = path, index](const auto& cancelled) {
             Result answer;
-            auto& image = answer.image.emplace(decode(source, index));
+            auto& image = answer.image.emplace(decode(source, index, cancelled));
             sf_white(image.data.data(), image.data.size());
             return answer;
         });
@@ -118,7 +126,7 @@ struct Window : Draw {
     }
 
     void open(const std::wstring& requested, bool refreshFile = false) {
-        std::wstring full = std::filesystem::absolute(requested).wstring();
+        std::wstring full = std::filesystem::absolute(requested).lexically_normal().make_preferred().wstring();
         auto next = std::make_shared<File>(full);
         if (refreshFile && follow && file->unchanged(*next) && size == next->size() && status.empty()) return;
         Ticket ticket{next->handle};
@@ -203,6 +211,10 @@ struct Window : Draw {
         status.clear();
         if (!result->error.empty()) {
             status = L"Cannot preview  ·  " + result->error.substr(0, result->error.find_first_of(L"\r\n"));
+            if (media && !pic) {
+                media = false;
+                seek(first());
+            }
         } else if (result->image) {
             page = std::move(*result->image);
             pic = &page;
@@ -225,12 +237,20 @@ struct Window : Draw {
         if (findMode == 3) {
             auto at = sf_offset(input, n, size);
             if (at < 0) status = L"Enter an in-range byte offset in decimal or 0x hexadecimal.";
-            else { hit = at; seek(at); status = L"Byte " + std::to_wstring(at); }
+            else {
+                // Every byte has a row in hex, even a BOM or the tail of a UTF-8 character.
+                hit = at;
+                mode = 3;
+                status = L"Byte " + std::to_wstring(at);
+                seek(at);
+            }
             redraw();
             return;
         }
         std::vector<uint8_t> key(2048);
-        int length = sf_query(input, n, mode, findMode == 2, key.data(), key.size());
+        // Hex display must not change the source encoding of a later literal query.
+        const int encoding = findMode == 2 ? 3 : (mode == 3 ? original : mode);
+        int length = sf_query(input, n, encoding, findMode == 2, key.data(), key.size());
         if (length <= 0) {
             resetMatch();
             status = findMode == 2 ? L"Enter complete hex byte pairs, such as DE AD 00 FF." :
@@ -242,7 +262,7 @@ struct Window : Draw {
         int64_t split = fromEnd ? size : hit >= 0 ? hit + !reverse :
             reverse ? (count > lines ? offsets[lines] : size) : pos;
         status = reverse ? L"Searching backward…" : L"Searching…";
-        worker.submit([source = file, size = size, low = first(), split, encoding = findMode == 2 ? 3 : mode,
+        worker.submit([source = file, size = size, low = first(), split, encoding,
                        reverse, fold = findMode == 1, key = std::move(key)](const auto& cancelled) {
             Ticket ticket{source->handle, &cancelled};
             std::vector<uint8_t> data(block + key.size());
@@ -437,7 +457,8 @@ extern "C" int win_run() try {
     UpdateWindow(hwnd);
     MSG m{};
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (m.message == WM_KEYDOWN && (m.hwnd == hwnd || m.hwnd == viewer.edit)) {
+        if (m.message == WM_KEYDOWN && (m.hwnd == hwnd || m.hwnd == viewer.edit) &&
+            GetKeyState(VK_MENU) >= 0) { // Leave AltGr combinations to the keyboard layout.
             auto action = Command(sf_key(int(m.wParam), GetKeyState(VK_CONTROL) < 0,
                 GetKeyState(VK_SHIFT) < 0, viewer.searching, m.hwnd == viewer.edit));
             try { if (viewer.command(action)) continue; }

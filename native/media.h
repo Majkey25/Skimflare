@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -20,4 +21,4 @@ bool supports(const std::wstring& path);
 // Blocks, so call it on a background thread that is not a single-threaded apartment.
 // The path must be absolute. A page request past the end returns the last page.
 // Throws std::exception. The message is UTF-8.
-Picture decode(const std::wstring& path, unsigned request);
+Picture decode(const std::wstring& path, unsigned request, const std::atomic_bool& cancelled);

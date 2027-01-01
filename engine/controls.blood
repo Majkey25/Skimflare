@@ -40,6 +40,8 @@ pub fn sf_key(k: i32, ctrl: i32, shift: i32, searching: i32, editing: i32) -> i3
         if k == 71 { return CMD_GOTO }
         if k == 77 && searching != 0 { return CMD_MODE }
         if k == 65 && editing != 0 { return CMD_SELECT_ALL }
+        if k == 36 && editing == 0 { return CMD_START }
+        if k == 35 && editing == 0 { return CMD_END }
         if k == 187 || k == 107 { return CMD_ZOOM_IN }
         if k == 189 || k == 109 { return CMD_ZOOM_OUT }
         if k == 48 { return CMD_ZOOM_RESET }
@@ -128,6 +130,8 @@ test "typing cannot trigger a log shortcut" {
     assert sf_key(87, 0, 0, 0, 0) == CMD_LAST_WARN
     assert sf_key(13, 0, 1, 1, 1) == CMD_PREVIOUS
     assert sf_key(71, 1, 0, 0, 0) == CMD_GOTO
+    assert sf_key(36, 1, 0, 0, 0) == CMD_START
+    assert sf_key(35, 1, 0, 1, 1) == CMD_PASS
     assert sf_click(320, 86, 360, 0, 1) == CMD_MODE
 }
 

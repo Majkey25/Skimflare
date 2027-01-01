@@ -362,8 +362,9 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {590 * dpi / 96, 340 * dpi / 96};
         return 0;
     }
-    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    // Startup cleanup detaches the viewer. A pending quit would dismiss its error dialog.
     if (!a) return DefWindowProcW(hwnd, msg, w, l);
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     try {
         switch (msg) {
         case WM_DPICHANGED: {

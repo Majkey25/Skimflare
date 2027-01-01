@@ -1,6 +1,26 @@
 param([string]$Exe="$PSScriptRoot\..\out\Skimflare.exe",[string]$Lab="$PSScriptRoot\..\lab")
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\window.ps1"
+function Test-MissingFile {
+    $absent = Join-Path (Resolve-Path $Lab).Path ([guid]::NewGuid().ToString('N')+'.txt')
+    $p = Start-Process -FilePath $Exe -ArgumentList ('"'+$absent+'"') -PassThru -WindowStyle Hidden
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $dialog = [PreviewTest]::FindClass($p.Id,'#32770')
+            if ($p.HasExited -or $timer.ElapsedMilliseconds -gt 8000) {throw 'No startup error dialog'}
+            Start-Sleep -Milliseconds 10
+        } until ($dialog)
+        Start-Sleep -Milliseconds 150
+        if ($p.HasExited -or [PreviewTest]::FindClass($p.Id,'#32770') -ne $dialog) {throw 'Startup dialog closed itself'}
+        [void][PreviewTest]::PostMessage($dialog,16,0,0)
+        if (!$p.WaitForExit(2500)) {throw 'Startup dialog did not close'}
+        Write-Host 'Missing file reported'
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $p.Dispose()
+    }
+}
 function Save-Preview([IntPtr] $Window, [string] $File) {
     $rect=[PreviewTest+Box]::new()
     if(![PreviewTest]::GetClientRect($Window,[ref]$rect)){throw 'Size unavailable'}
@@ -72,6 +92,7 @@ function Switch-PreviewMode([IntPtr] $Window) {
 }
 $previous=[PreviewTest]::SetThreadDpiAwarenessContext(-4)
 try {
+    Test-MissingFile
     Test-Preview 'two-byte.log' {
         param($h)
         Send-PreviewKey $h 114

@@ -10,7 +10,7 @@ function Test-MissingFile {
             $dialog = [PreviewTest]::FindClass($p.Id,'#32770')
             if ($p.HasExited -or $timer.ElapsedMilliseconds -gt 8000) {throw 'No startup error dialog'}
             Start-Sleep -Milliseconds 10
-        } until ($dialog)
+        } until ($dialog -ne [IntPtr]::Zero)
         Start-Sleep -Milliseconds 150
         if ($p.HasExited -or [PreviewTest]::FindClass($p.Id,'#32770') -ne $dialog) {throw 'Startup dialog closed itself'}
         [void][PreviewTest]::PostMessage($dialog,16,0,0)

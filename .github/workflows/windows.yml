@@ -4,19 +4,38 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup default stable
-      - run: rustup component add rustfmt
-      - run: cargo fmt --check
-      - run: cargo test --release --locked
-      - run: cargo build --release --locked
+        with:
+          persist-credentials: false
+      - name: Fetch and verify Blood 0.0.30
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          curl.exe -fsSL --retry 3 'https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip' -o $zip
+          if ($LASTEXITCODE -or (Get-FileHash $zip).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') {
+            throw 'Unexpected compiler archive'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$env:RUNNER_TEMP\blood")
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+      - name: Build, test and package the Blood executable
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          $env:BLOOD_CC = (Get-Command clang.exe).Source
+          .\build.ps1 -Verify -Package
+          blood test --engine native --release
+          if ($LASTEXITCODE) { throw 'Native tests failed' }
+          Get-Content out/SHA256SUMS.txt
       - name: Parse PowerShell scripts
         shell: pwsh
         run: |
-          Get-ChildItem -Path setup.ps1, tools/*.ps1 | ForEach-Object {
+          Get-ChildItem -Path build.ps1, setup.ps1, tools/*.ps1 | ForEach-Object {
             $issues = $null
             [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$issues)
             if ($issues) { throw $issues }

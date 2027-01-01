@@ -1,12 +1,17 @@
-Skimflare 1.0.0 for Windows x64
+Skimflare 2.0.0 for Windows x64
 
 Run Skimflare.exe to choose a file. You can also drag a file onto the window.
 To add the Explorer menu and Start shortcut, open PowerShell in this extracted
 folder and run ./setup.ps1. The installer uses your Windows user account.
 In Explorer choose Show more options, then Preview with Skimflare.
 
-Press E for the last uppercase ERROR, L for live updates or Ctrl + F for exact
-text. Press End for the tail, H for hex or Esc to close. Use arrows for PDF pages.
+Press E for the last ERROR, W for the last WARN or L to follow a growing log.
+Open Find with Ctrl + F. Press Ctrl + M or click the mode to switch between
+exact text, ASCII case-insensitive search, hex bytes and byte offsets.
+Ctrl + G jumps to a decimal or hexadecimal position, for example 0x1000.
+Press End for the tail, H for hex or Esc to close. Use arrows for PDF pages.
+If Windows reports a missing MSVCP140 or VCRUNTIME140 DLL, install Microsoft's
+x64 Visual C++ Redistributable from https://aka.ms/vs/17/release/vc_redist.x64.exe
 Close the preview and run ./setup.ps1 -Uninstall to remove the integration.
 
 The binary and installer are unsigned. Check SHA256SUMS.txt on the release.

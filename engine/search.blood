@@ -1,0 +1,509 @@
+// Search core: query encoding, block search and row severity. The host owns the file, the blocks
+// and their overlap. Offsets stay 64-bit.
+namespace skimflare
+
+/// How search text is stored in the file. UTF-8 and binary both match byte by byte.
+@derive(Copy, Eq)
+priv enum SearchLayout { Bytes, Little, Big }
+
+priv fn search_layout(mode: i32) -> Option<SearchLayout> {
+    match mode {
+        0 | 3 => .Some(.Bytes),
+        1 => .Some(.Little),
+        2 => .Some(.Big),
+        _ => .None,
+    }
+}
+
+/// Writes `bytes` at `at` and returns the offset after them. Fails when they do not fit.
+priv fn query_put(mut out: [u8], at: u64, bytes: [u8]) -> u64 fails { std.Malformed } {
+    if out.len() - at < bytes.len() { fail std.Malformed { at } }
+    for i in 0..bytes.len() { out[at + i] = bytes[i] }
+    at + bytes.len()
+}
+
+/// Encodes UTF-16 text in `layout`. Fails on an unpaired surrogate or when `out` is too short.
+priv fn query_text(input: [u16], layout: SearchLayout, mut out: [u8]) -> u64 fails { std.Malformed } {
+    let i: u64 = 0
+    let used: u64 = 0
+    while i < input.len() {
+        let code = input[i].to_u32()
+        let units: u64 = 1
+        if code & 0xfc00 == 0xd800 && i + 1 < input.len() {
+            let low = input[i + 1].to_u32()
+            if low & 0xfc00 == 0xdc00 {
+                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
+                units = 2
+            }
+        }
+        let utf8: [u8; 4] = [0u8; 4]
+        let width = std.bytes.encode_utf8_at(mut utf8, 0, code)?
+        if layout is .Bytes {
+            used = query_put(mut out, used, utf8[0..width])?
+        } else {
+            for unit in input[i..i + units] {
+                let high = (unit >> 8).to_u8()
+                let low = (unit & 0xff).to_u8()
+                used = query_put(mut out, used, if layout is .Little { [low, high] } else { [high, low] })?
+            }
+        }
+        i = i + units
+    }
+    used
+}
+
+priv fn query_digit(input: [u16], at: u64) -> u8 fails { std.Malformed } {
+    if at >= input.len() || input[at] > 127 { fail std.Malformed { at } }
+    let .Some(digit) = std.enc.hex_nibble(input[at].to_u8()) else { fail std.Malformed { at } }
+    digit
+}
+
+/// Decodes hex byte pairs. Spaces and tabs may separate pairs, but not split one.
+priv fn query_hex(input: [u16], mut out: [u8]) -> u64 fails { std.Malformed } {
+    let i: u64 = 0
+    let used: u64 = 0
+    while i < input.len() {
+        if input[i] == 32 || input[i] == 9 {
+            i = i + 1
+        } else {
+            let byte = (query_digit(input, i)? << 4) | query_digit(input, i + 1)?
+            used = query_put(mut out, used, [byte])?
+            i = i + 2
+        }
+    }
+    used
+}
+
+priv fn query_encode(input: [u16], mode: i32, hex: bool, mut out: [u8]) -> u64 fails { std.Malformed } {
+    let .Some(layout) = search_layout(mode) else { fail std.Malformed { at: 0 } }
+    if hex { query_hex(input, mut out)? } else { query_text(input, layout, mut out)? }
+}
+
+/// Encodes the search text `input` into `output` and returns its length in bytes.
+///
+/// `mode` is 0 for UTF-8, 1 for UTF-16 LE, 2 for UTF-16 BE and 3 for binary, which uses UTF-8.
+/// With `hex` set, `input` holds byte pairs such as `DE AD 00 ff` and `mode` changes nothing.
+/// Returns -1 for an unknown mode, an unpaired surrogate, bad hex or a short `output`, whose
+/// content is then unspecified. Empty text gives 0.
+@export("sf_query")
+pub fn sf_query(input: [u16], mode: i32, hex: i32, mut output: [u8]) -> i32 {
+    if (try query_encode(input, mode, hex != 0, mut output)) is .Ok(used) { used.to_i32() } else { -1 }
+}
+
+/// One search. `odd` is 1 when the first data byte has an odd file offset.
+@derive(Copy)
+priv struct Search { layout: SearchLayout, odd: u64, reverse: bool, fold: bool }
+
+/// The byte at `i`, in lower case when it is an ASCII letter and folding is on. In UTF-16 only the
+/// low byte of a unit with a zero high byte is a letter.
+@inline
+priv fn Search.byte(s: Search, text: [u8], i: u64, odd: u64) -> u8 {
+    let b = text[i]
+    if !s.fold { return b }
+    let ascii = match s.layout {
+        .Bytes => true,
+        .Little => (i + odd) & 1 == 0 && i + 1 < text.len() && text[i + 1] == 0,
+        .Big => (i + odd) & 1 == 1 && i > 0 && text[i - 1] == 0,
+    }
+    if ascii { std.text.ascii_lower(b) } else { b }
+}
+
+/// UTF-16 text starts only at even file offsets.
+@inline
+priv fn Search.aligned(s: Search, start: u64) -> bool {
+    s.layout is .Bytes || (start + s.odd) & 1 == 0
+}
+
+/// How many bytes of `key` match at `start`.
+priv fn Search.matched(s: Search, data: [u8], key: [u8], start: u64) -> u64 {
+    let i: u64 = 0
+    while i < key.len() && s.byte(data, start + i, s.odd) == s.byte(key, i, 0) { i = i + 1 }
+    i
+}
+
+/// The case bit to ignore at `key[at]` and the byte to expect there. Folding may let extra
+/// candidates through. `Search.matched` rejects them.
+priv fn Search.probe(s: Search, key: [u8], at: u64) -> (u8, u8) {
+    let lower = key[at] | 32
+    if s.fold && std.text.is_ascii_lower(lower) { (32, lower) } else { (0, key[at]) }
+}
+
+/// Finds the match nearest to the search origin. Plain forward byte search is `std.bytes.find`, which
+/// is linear and faster. It has no folding, UTF-16 alignment or reverse, so this covers those.
+///
+/// Tests 64 starts at once for the two rarest key bytes and compares the whole key only where both
+/// fit. When those comparisons outgrow the distance covered, `Search.linear` takes over, so
+/// repetitive data cannot make the search quadratic.
+priv fn Search.find(s: Search, data: [u8], key: [u8]) -> Option<u64> requires key.len() > 0 && key.len() <= data.len() {
+    if s.layout is .Bytes && !s.reverse && !s.fold {
+        let at = std.bytes.find(data, 0, data.len(), key)
+        return if at < data.len() { .Some(at) } else { .None }
+    }
+    let size = key.len()
+    let starts = data.len() - size + 1
+    let (p, q) = if size > 1 { std.bytes.find_pair_offsets(key) } else { (0u64, 0u64) }
+    let (p_case, p_byte) = s.probe(key, p)
+    let (q_case, q_byte) = s.probe(key, q)
+    let p_bits = std.simd.u8x32.splat(p_case)
+    let q_bits = std.simd.u8x32.splat(q_case)
+    let done: u64 = 0
+    let work: u64 = 0
+    while starts - done >= 64 {
+        let at = if s.reverse { starts - done - 64 } else { done }
+        let near = data[at + p..at + p + 64]
+        let far = data[at + q..at + q + 64]
+        let low = ((std.simd.u8x32.load(near, 0) | p_bits) == p_byte)
+            & ((std.simd.u8x32.load(far, 0) | q_bits) == q_byte)
+        let high = ((std.simd.u8x32.load(near, 32) | p_bits) == p_byte)
+            & ((std.simd.u8x32.load(far, 32) | q_bits) == q_byte)
+        let hits = if (low | high).any() {
+            low.bitmask().to_u64() | (high.bitmask().to_u64() << 32)
+        } else {
+            0u64
+        }
+        while hits != 0 {
+            let lane = if s.reverse { 63 - hits.leading_zeros() } else { hits.trailing_zeros() }
+            hits = hits & ~(1u64 << lane)
+            let start = at + lane
+            if s.aligned(start) {
+                let same = s.matched(data, key, start)
+                if same == size { return .Some(start) }
+                work = work + same + 1
+            }
+        }
+        done = done + 64
+        if work > 4 * done + 4096 {
+            return if s.reverse {
+                s.linear(data, key, 0, data.len() - done)
+            } else {
+                s.linear(data, key, done, data.len())
+            }
+        }
+    }
+    while done < starts {
+        let start = if s.reverse { starts - done - 1 } else { done }
+        if s.aligned(start) && s.matched(data, key, start) == size { return .Some(start) }
+        done = done + 1
+    }
+    .None
+}
+
+/// Knuth-Morris-Pratt over `data[from..to]`: linear for any input. A reverse search reads the data
+/// and the key backwards.
+priv fn Search.linear(s: Search, data: [u8], key: [u8], from: u64, to: u64) -> Option<u64> {
+    let size = key.len()
+    let pattern = [s.byte(key, if s.reverse { size - 1 - i } else { i }, 0) for i in 0..size]
+    // `border[i]` is the length of the longest proper prefix of `pattern[..i + 1]` that ends there.
+    let border = Vec.filled<u64>(size, 0)
+    let same: u64 = 0
+    for i in 1..size {
+        while same > 0 && pattern[i] != pattern[same] { same = border[same - 1] }
+        if pattern[i] == pattern[same] { same = same + 1 }
+        border[i] = same
+    }
+    same = 0
+    for i in 0..to - from {
+        let at = if s.reverse { to - 1 - i } else { from + i }
+        let b = s.byte(data, at, s.odd)
+        while same > 0 && b != pattern[same] { same = border[same - 1] }
+        if b == pattern[same] { same = same + 1 }
+        if same == size {
+            let start = if s.reverse { at } else { at + 1 - size }
+            if s.aligned(start) { return .Some(start) }
+            same = border[same - 1]
+        }
+    }
+    .None
+}
+
+/// Finds `key` in `data`, a block that starts at file offset `base`, and returns the file offset of
+/// the first match, or of the last one with `reverse` set. Returns -1 when there is none, when
+/// `key` is empty and for an unknown `mode` or a `base` out of range.
+///
+/// Modes 1 and 2 accept only even file offsets. `fold` ignores ASCII case and nothing else. A key
+/// with half a UTF-16 unit, which only hex can make, is never folded in those modes.
+pub fn search_block(data: [u8], key: [u8], base: i64, mode: i32, reverse: i32, fold: i32) -> i64 {
+    let .Some(layout) = search_layout(mode) else { return -1 }
+    if key.is_empty() || key.len() > data.len() { return -1 }
+    if base < 0 || base > std.i64.MAX - data.len().to_i64() { return -1 }
+    let scan = Search {
+        layout,
+        odd: base.to_u64() & 1,
+        reverse: reverse != 0,
+        fold: fold != 0 && (layout is .Bytes || key.len() & 1 == 0),
+    }
+    if scan.find(data, key) is .Some(at) { base + at.to_i64() } else { -1 }
+}
+
+/// Whether `word`, in upper case, occurs in `row`. ASCII case does not matter.
+priv fn row_has(row: [u16], word: [u8]) -> bool {
+    let start: u64 = 0
+    while start + word.len() <= row.len() {
+        let i: u64 = 0
+        while i < word.len() && row[start + i] < 128
+            && std.text.ascii_lower(row[start + i].to_u8()) == std.text.ascii_lower(word[i]) { i = i + 1 }
+        if i == word.len() { return true }
+        start = start + 1
+    }
+    false
+}
+
+/// Color the first 105 Unicode characters. Errors take precedence over other levels.
+pub fn row_tone(row: [u16]) -> i32 {
+    let end: u64 = 0
+    let chars: u64 = 0
+    while end < row.len() && chars < 105 {
+        let pair = row[end] & 0xfc00 == 0xd800 && end + 1 < row.len() && row[end + 1] & 0xfc00 == 0xdc00
+        end = end + if pair { 2 } else { 1 }
+        chars = chars + 1
+    }
+    let head = row[0..end]
+    if row_has(head, b"ERROR") || row_has(head, b"FATAL") || row_has(head, b"PANIC") {
+        2
+    } else if row_has(head, b"WARN") {
+        1
+    } else if row_has(head, b"SUCCESS") || row_has(head, b"[OK]") {
+        3
+    } else if row_has(head, b"DEBUG") {
+        4
+    } else {
+        0
+    }
+}
+
+priv fn ascii_units(text: [u8]) -> Vec<u16> { [b.to_u16() for b in text] }
+
+/// The bytes `sf_query` writes into a buffer of `room` bytes, or `.None` when it refuses the text.
+priv fn query_bytes(input: [u16], mode: i32, hex: i32, room: u64) -> Option<Vec<u8>> {
+    let out = Vec.filled<u8>(room, 0xee)
+    let done = try query_encode(input, mode, hex != 0, mut out)
+    if done is .Ok(used) { .Some(out[0..used].to_vec()) } else { .None }
+}
+
+/// The plain quadratic search that `search_block` must agree with.
+priv fn search_slow(data: [u8], key: [u8], base: i64, mode: i32, reverse: bool, fold: bool) -> i64 {
+    let wide = mode == 1 || mode == 2
+    let letter_at: u64 = if mode == 2 { 1 } else { 0 }
+    let best: i64 = -1
+    for start in 0..data.len() {
+        if start + key.len() > data.len() || (wide && (base.to_u64() + start) & 1 == 1) { continue }
+        let same = true
+        for i in 0..key.len() {
+            let a = data[start + i]
+            let b = key[i]
+            let pair = i ^ 1
+            let ascii = !wide
+                || (i & 1 == letter_at && pair < key.len() && data[start + pair] == 0 && key[pair] == 0)
+            let equal = a == b || (fold && ascii && std.text.ascii_lower(a) == std.text.ascii_lower(b))
+            same = same && equal
+        }
+        if same && (reverse || best < 0) { best = base + start.to_i64() }
+    }
+    best
+}
+
+test "sf_query returns the length or -1" {
+    let out: [u8; 4] = [0u8; 4]
+    assert sf_query([0x41, 0x7a], 2, 0, mut out) == 4
+    assert out == [0u8, 0x41, 0, 0x7a]
+    assert sf_query([0x41, 0x7a, 0x41], 2, 0, mut out) == -1
+    assert sf_query([0xd800], 0, 0, mut out) == -1
+    assert sf_query(ascii_units(b"fF 01"), 1, 1, mut out) == 2
+    assert out[0] == 0xff && out[1] == 1
+    assert sf_query(ascii_units(b"f"), 3, 1, mut out) == -1
+    assert sf_query([], 3, 1, mut out) == 0
+}
+
+test "query encodes every mode" {
+    // Ž, a surrogate pair (U+1F408) and z.
+    let text: [u16] = [0x17d, 0xd83d, 0xdc08, 0x7a]
+    assert query_bytes(text, 0, 0, 2048) is .Some(a) && a == [0xc5u8, 0xbd, 0xf0, 0x9f, 0x90, 0x88, 0x7a]
+    assert query_bytes(text, 3, 0, 2048) is .Some(a) && a == [0xc5u8, 0xbd, 0xf0, 0x9f, 0x90, 0x88, 0x7a]
+    assert query_bytes(text, 1, 0, 2048) is .Some(a) && a == [0x7du8, 0x01, 0x3d, 0xd8, 0x08, 0xdc, 0x7a, 0x00]
+    assert query_bytes(text, 2, 0, 2048) is .Some(a) && a == [0x01u8, 0x7d, 0xd8, 0x3d, 0xdc, 0x08, 0x00, 0x7a]
+    assert query_bytes([], 0, 0, 0) is .Some(a) && a.is_empty()
+}
+
+test "query refuses unpaired surrogates, unknown modes and short buffers" {
+    for mode in 0i32..4 {
+        assert query_bytes([0xd83d], mode, 0, 64) is .None
+        assert query_bytes([0xdc08, 0xd83d], mode, 0, 64) is .None
+        assert query_bytes([0xd83d, 0x41], mode, 0, 64) is .None
+    }
+    assert query_bytes(ascii_units(b"a"), 4, 0, 64) is .None
+    assert query_bytes(ascii_units(b"a"), -1, 1, 64) is .None
+    assert query_bytes([0x20ac], 0, 0, 2) is .None
+    assert query_bytes([0x20ac], 0, 0, 3) is .Some(a) && a.len() == 3
+    assert query_bytes(ascii_units(b"ab"), 1, 0, 3) is .None
+    assert query_bytes(ascii_units(b"0102"), 3, 1, 1) is .None
+    // The host gives 512 units 2048 bytes. Three bytes a unit is the most UTF-8 needs.
+    let full = Vec.filled<u16>(512, 0x20ac)
+    assert query_bytes(full, 0, 0, 2048) is .Some(a) && a.len() == 1536
+}
+
+test "hex takes byte pairs and refuses anything else" {
+    for text in ["DE AD 00 ff", "DEAD00ff", "  dead\t00FF "] {
+        assert query_bytes(ascii_units(text), 3, 1, 64) is .Some(a) && a == [0xdeu8, 0xad, 0x00, 0xff]
+    }
+    for text in ["D", "DEA", "D E", "DE A", "GG", "0x41", "DE,AD", "-1"] {
+        assert query_bytes(ascii_units(text), 3, 1, 64) is .None
+    }
+    // U+0144 and U+FF21 must not pass as the digits their low bytes spell.
+    assert query_bytes([0x144, 0x141], 3, 1, 64) is .None
+    assert query_bytes([0xff21, 0xff21], 3, 1, 64) is .None
+}
+
+test "find returns the first or the last match, overlaps included" {
+    let data = b"xxABCDxxABCDxx"
+    assert search_block(data, b"ABCD", 0, 0, 0, 0) == 2
+    assert search_block(data, b"ABCD", 0, 0, 1, 0) == 8
+    assert search_block(b"aaaaa", b"aa", 10, 0, 0, 0) == 10
+    assert search_block(b"aaaaa", b"aa", 10, 0, 1, 0) == 13
+    assert search_block(b"abababa", b"aba", 0, 3, 1, 0) == 4
+    assert search_block(data, b"ABCE", 0, 0, 0, 0) == -1
+    assert search_block(data, b"", 0, 0, 0, 0) == -1
+    assert search_block(b"AB", b"ABC", 0, 0, 0, 0) == -1
+    assert search_block(data, b"ABCD", 0, 9, 0, 0) == -1
+}
+
+test "find keeps offsets beyond 4 GiB and refuses ones that overflow" {
+    let data = Vec.filled<u8>(100, '.')
+    data[70] = 'Z'
+    let base: i64 = 0x1_4000_0001
+    assert search_block(data, b"Z", base, 0, 0, 0) == base + 70
+    assert search_block(data, b"Z", base, 0, 1, 0) == base + 70
+    assert search_block(data, b"Z", std.i64.MAX - 100, 0, 0, 0) == std.i64.MAX - 30
+    assert search_block(data, b"Z", std.i64.MAX - 99, 0, 0, 0) == -1
+    assert search_block(data, b"Z", -1, 0, 0, 0) == -1
+}
+
+test "UTF-16 matches start at even file offsets" {
+    // 41 00 41 00 holds U+4100 only across two units.
+    let data: [u8] = [0x41, 0x00, 0x41, 0x00]
+    let key: [u8] = [0x00, 0x41]
+    for reverse in 0i32..2 {
+        assert search_block(data, key, 0, 1, reverse, 0) == -1
+        assert search_block(data, key, 7, 1, reverse, 0) == 8
+        assert search_block(data, key, 0, 0, reverse, 0) == 1
+        assert search_block(data, key, 0x1_0000_0000, 2, reverse, 0) == -1
+        assert search_block(data, key, 0x1_0000_0001, 2, reverse, 0) == 0x1_0000_0002
+    }
+}
+
+test "folding covers ASCII letters only" {
+    assert search_block(b"an Error here", b"eRROR", 0, 0, 0, 1) == 3
+    assert search_block(b"an Error here", b"eRROR", 0, 0, 0, 0) == -1
+    // '[' and '{' differ by the case bit too.
+    assert search_block(b"{", b"[", 0, 0, 0, 1) == -1
+    assert search_block(b"@", b"`", 0, 0, 0, 1) == -1
+    // Ž and ž stay distinct in UTF-8 and UTF-16.
+    assert search_block([0xc5, 0xbd], [0xc5, 0xbe], 0, 0, 0, 1) == -1
+    for mode in 1i32..3 {
+        let .Some(data) = query_bytes([0x17d, 0x41, 0x62], mode, 0, 64) else { assert false; return }
+        let .Some(same) = query_bytes([0x61, 0x42], mode, 0, 64) else { assert false; return }
+        let .Some(other) = query_bytes([0x17e, 0x61], mode, 0, 64) else { assert false; return }
+        assert search_block(data, same, 0, mode, 0, 1) == 2
+        assert search_block(data, same, 0, mode, 1, 1) == 2
+        assert search_block(data, same, 0, mode, 0, 0) == -1
+        assert search_block(data, other, 0, mode, 0, 1) == -1
+        // U+4161 and U+6141 hold letter bytes but are not ASCII.
+        let .Some(cjk) = query_bytes([0x4161], mode, 0, 64) else { assert false; return }
+        let .Some(near) = query_bytes([0x4141], mode, 0, 64) else { assert false; return }
+        assert search_block(cjk, near, 0, mode, 0, 1) == -1
+    }
+}
+
+test "find agrees with the plain search" (seed: u64, mut t: std.Tape) {
+    // Few distinct bytes make matches, near misses and case pairs common.
+    let bytes = b"aAb\0"
+    for _ in 0..12 {
+        let size = 1 + t.pick(6)
+        let key = [bytes[t.pick(4)] for _ in 0..size]
+        let data = [bytes[t.pick(4)] for _ in 0..t.pick(200)]
+        let base = 0x1_0000_0000i64 + t.pick(2).to_i64()
+        for mode in 0i32..4 {
+            for flags in 0i32..4 {
+                let reverse = flags & 1
+                // An odd UTF-16 key is never folded.
+                let fold = flags >> 1 == 1 && (mode == 0 || mode == 3 || size & 1 == 0)
+                let want = search_slow(data, key, base, mode, reverse == 1, fold)
+                assert search_block(data, key, base, mode, reverse, flags >> 1) == want
+                let .Some(layout) = search_layout(mode) else { assert false; return }
+                let scan = Search { layout, odd: base.to_u64() & 1, reverse: reverse == 1, fold }
+                let linear = if scan.linear(data, key, 0, data.len()) is .Some(at) { base + at.to_i64() } else { -1 }
+                assert linear == want
+            }
+        }
+    }
+}
+
+/// Searches periodic data that hides one real match at `at` among near misses. The linear search
+/// takes under 8 million VM steps here and a quadratic one over 120 million.
+@budget(max_steps: 20000000)
+priv fn search_periodic(at: u64, layout: SearchLayout, reverse: bool, fold: bool) -> Option<u64> {
+    let data = Vec.filled<u8>(8192, 'a')
+    let key = Vec.filled<u8>(512, 'a')
+    if layout is .Bytes {
+        // Every other offset matches all but the last key byte.
+        for i in 0..4096 { data[2 * i + 1] = 'b' }
+        for i in 0..255 { key[2 * i + 1] = 'b' }
+        data[at + 511] = 'a'
+    } else {
+        // UTF-16 one byte out of step: every other match has an odd offset.
+        for i in 0..4096 { data[2 * i] = 0 }
+        for i in 0..256 { key[2 * i + 1] = 0 }
+        for i in 0..512 { data[at + i] = key[i] }
+    }
+    Search { layout, odd: 0, reverse, fold }.find(data, key)
+}
+
+test "the linear search keeps an even match that overlaps an odd one" {
+    let forward = Search { layout: .Little, odd: 0, reverse: false, fold: false }
+    assert forward.linear(b"xaaa", b"aa", 0, 4) is .Some(at) && at == 2
+    let backward = Search { layout: .Little, odd: 0, reverse: true, fold: false }
+    assert backward.linear(b"aaax", b"aa", 0, 4) is .Some(at) && at == 0
+}
+
+test "repetitive data stays linear and still finds the match" {
+    for fold in [false, true] {
+        for layout in [SearchLayout.Bytes, SearchLayout.Little] {
+            // `Search.linear` takes over after 64 starts. 64 and 7616 are the first it must check.
+            for start in [64u64, 7000] {
+                assert search_periodic(start, layout, false, fold) is .Some(at) && at == start
+            }
+            for start in [7616u64, 1000] {
+                assert search_periodic(start, layout, true, fold) is .Some(at) && at == start
+            }
+        }
+    }
+}
+
+test "tone follows the severity words of the first 105 characters" {
+    assert row_tone([]) == 0
+    assert row_tone(ascii_units(b"plain text")) == 0
+    assert row_tone(ascii_units(b"12:00 Warning: low disk")) == 1
+    assert row_tone(ascii_units(b"warn then eRRor")) == 2
+    assert row_tone(ascii_units(b"FATAL")) == 2
+    assert row_tone(ascii_units(b"kernel panic")) == 2
+    assert row_tone(ascii_units(b"build success")) == 3
+    assert row_tone(ascii_units(b"[ok] done")) == 3
+    assert row_tone(ascii_units(b"{ok}")) == 0
+    assert row_tone(ascii_units(b"debug")) == 4
+    // A low byte that spells a letter is not that letter.
+    assert row_tone([0x145, 0x52, 0x52, 0x4f, 0x52]) == 0
+    let row = Vec.filled<u16>(100, 0x2e)
+    for unit in ascii_units(b"ERROR") { row.push(unit) }
+    assert row_tone(row) == 2
+    assert row_tone(row[0..104]) == 0
+    let late = Vec.filled<u16>(101, 0x2e)
+    for unit in ascii_units(b"ERROR") { late.push(unit) }
+    assert row_tone(late) == 0
+    // 100 surrogate pairs are 100 characters.
+    let pairs: Vec<u16> = []
+    for _ in 0..100 {
+        pairs.push(0xd83d)
+        pairs.push(0xdc08)
+    }
+    for unit in ascii_units(b"ERROR") { pairs.push(unit) }
+    assert row_tone(pairs) == 2
+}

@@ -1,0 +1,23 @@
+Package {
+    name: "skimflare"
+    version: "2.0.0"
+    src: "engine"
+    entry: "skimflare.main"
+    deps: []
+    caps: []
+    test_caps: []
+    windows: Windows {
+        product: "Skimflare"
+        company: "Majkey25"
+        description: "Skimflare file preview"
+        icon: "skimflare.ico"
+    }
+    ffi: Ffi {
+        symbols: ["sf_*", "win_run", "win_read"]
+        windows: Link {
+            lib_dirs: ["vendor/lib"]
+            libs: ["SkimNative", "windowsapp", "user32", "shell32", "comdlg32", "dwmapi", "gdi32", "ole32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

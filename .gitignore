@@ -2,3 +2,5 @@
 /out/
 /lab/
 *.pdb
+/vendor/lib/
+/package.lock.tmp

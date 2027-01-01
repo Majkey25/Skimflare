@@ -1,0 +1,127 @@
+namespace skimflare
+
+// The OS owns window handles, read handles and cancellation. The reader can fill only
+// the supplied span. A read ticket is valid for one synchronous call from the host.
+extern service Windows {
+    fn run() -> i32 = "win_run"
+    fn read(ticket: u64, at: i64, size: i32, mut buffer: [u8]) -> i32 = "win_read"
+}
+
+pub fn main() {
+    provide { Windows } {
+        let _ = Windows.run()
+    }
+}
+
+const BLOCK: i64 = 262144
+
+priv fn clamp_pos(at: i64, low: i64, high: i64) -> i64 {
+    std.num.min(high, std.num.max(at, low))
+}
+
+priv fn aligned(at: i64, mode: i32, cols: i32) -> i64 {
+    let step = if mode == 3 { sf_stride(cols).to_i64() } else if mode == 1 || mode == 2 { 2 } else { 1 }
+    at - at % step
+}
+
+priv fn window_size(cols: i32, rows: i32) -> i64 {
+    std.num.min(BLOCK, 4 * (cols.to_i64() + 4) * (rows.to_i64() + 2))
+}
+
+/// Render one additional row so the next page always has an exact byte boundary.
+@export("sf_load")
+pub fn sf_load(ticket: u64, size: i64, first: i64, pos: i64, mode: i32, cols: i32, lines: i32,
+    mut buffer: [u8], mut offsets: [i64], mut text: [u16], mut lengths: [i32], mut tones: [i32]) -> i32 {
+    if cols < 10 || cols > 350 || lines < 1 || lines > 140 || tones.len() <= lines.to_u64() { return -1 }
+    let at = aligned(clamp_pos(pos, first, size), mode, cols)
+    let n = std.num.min(size - at, window_size(cols, lines + 1)).to_i32()
+    if n <= 0 { return 0 }
+    provide { Windows } {
+        let got = Windows.read(ticket, at, n, mut buffer)
+        if got < 0 { return -1 }
+        let count = view_render(buffer[..got.to_u64()], at, mode, cols, lines + 1, mut offsets, mut text, mut lengths)
+        if count < 0 { return count }
+        let start: u64 = 0
+        for i in 0..count.to_u64() {
+            let end = start + lengths[i].to_u64()
+            tones[i] = if mode == 3 { 0 } else { row_tone(text[start..end]) }
+            start = end
+        }
+        count
+    }
+}
+
+/// Navigate up without scanning from the beginning of a large file.
+@export("sf_back")
+pub fn sf_back(ticket: u64, first: i64, end: i64, mode: i32, cols: i32, rows: i32, mut buffer: [u8]) -> i64 {
+    if rows <= 0 || end <= first { return std.num.max(end, first) }
+    if mode == 3 {
+        let row = aligned(end - 1, mode, cols)
+        return std.num.max(0, row - (rows - 1).to_i64() * sf_stride(cols).to_i64())
+    }
+    let at = aligned(std.num.max(first, end - window_size(cols, rows)), mode, cols)
+    provide { Windows } {
+        let got = Windows.read(ticket, at, (end - at).to_i32(), mut buffer)
+        if got < 0 { return -1 }
+        sf_before(buffer[..got.to_u64()], at, mode, cols, rows, first)
+    }
+}
+
+// A block owns matches that start in it. The overlap also covers a query crossing
+// the split between the initial scan and the wrapped part of the search.
+priv fn sweep(ticket: u64, size: i64, start: i64, stop: i64, mode: i32, reverse: i32, fold: i32,
+    key: [u8], mut buffer: [u8]) -> i64 needs { Windows } {
+    let lo = start
+    let hi = stop
+    while lo < hi {
+        let span = std.num.min(hi - lo, BLOCK)
+        let at = if reverse == 1 { hi - span } else { lo }
+        let want = std.num.min(size - at, span + key.len().to_i64() - 1).to_i32()
+        let got = Windows.read(ticket, at, want, mut buffer)
+        if got != want { return -2 }
+        let hit = search_block(buffer[..got.to_u64()], key, at, mode, reverse, fold)
+        if hit >= 0 { return hit }
+        if reverse == 1 { hi -= span } else { lo += span }
+    }
+    -1
+}
+
+@export("sf_scan")
+pub fn sf_scan(ticket: u64, size: i64, first: i64, split: i64, mode: i32, reverse: i32, fold: i32,
+    key: [u8], mut buffer: [u8]) -> i64 {
+    if key.len() == 0 || key.len() > 2048 || first > size || first < 0 { return -1 }
+    let mid = clamp_pos(split, first, size)
+    provide { Windows } {
+        let a = if reverse == 1 { first } else { mid }
+        let b = if reverse == 1 { mid } else { size }
+        let hit = sweep(ticket, size, a, b, mode, reverse, fold, key, mut buffer)
+        if hit != -1 { return hit }
+        let c = if reverse == 1 { mid } else { first }
+        let d = if reverse == 1 { size } else { mid }
+        sweep(ticket, size, c, d, mode, reverse, fold, key, mut buffer)
+    }
+}
+
+/// Composite premultiplied BGRA before handing it to GDI, which ignores alpha.
+@export("sf_white")
+pub fn sf_white(mut pixels: [u8]) {
+    for i in 0..(pixels.len() / 4) {
+        let p = i * 4
+        let bias = 255 - pixels[p + 3].to_u32()
+        if bias > 0 {
+            for j in p..(p + 3) {
+                pixels[j] = std.num.min(255, pixels[j].to_u32() + bias).to_u8()
+            }
+            pixels[p + 3] = 255
+        }
+    }
+}
+
+test "alpha and bounded navigation" {
+    let px: [u8; 8] = [0, 0, 0, 0, 1, 2, 3, 200]
+    sf_white(mut px)
+    assert px[0] == 255 && px[4] == 56 && px[7] == 255
+    assert aligned(5368709121, 1, 48) == 5368709120
+    assert aligned(47, 3, 100) == 32
+    assert window_size(350, 141) <= BLOCK
+}

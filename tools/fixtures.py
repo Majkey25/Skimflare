@@ -30,6 +30,9 @@ def generate(folder):
         lvl,svc,msg=records[i%len(records)]
         text+=f'14:02:{i//4:02}.{(i*131)%1000:03}   {lvl}   {svc:9}   {msg}\r\n'
     (folder/'replication.log').write_bytes(text.encode())
+    # One match straddles both the first forward block and the first reverse block.
+    (folder/'boundary.log').write_bytes(b'a' * (262144 - 2) + b'ERROR' + b'b' * (262144 - 3))
+    (folder/'single-line.log').write_bytes(b'a' * 1048576 + b'ERROR')
     (folder/'Zkouška 東京.log').write_bytes(('Jižní Čechy 🐈\r\n'*240+'KONEC').encode('utf-16'))
     (folder/'archive.bin').write_bytes(bytes(range(256))*10)
     pdf=bytearray(b'%PDF-1.4\n')

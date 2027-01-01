@@ -9,23 +9,23 @@
 <text x="796" y="87">Peak working set</text></g>
 <path d="M34 105H966" stroke="#28333e"/>
 <text x="34" y="136" font-size="18">10 MiB</text>
-<rect x="256" y="124" width="96.6" height="12" rx="3" fill="#66e1cc"/>
-<text x="480" y="136" font-size="17">166.5 ms</text>
-<rect x="595" y="124" width="12.1" height="12" rx="3" fill="#f5c671"/>
-<text x="661" y="136" font-size="17">20.9 ms</text>
-<text x="796" y="136" font-size="18">15.79 MiB</text>
+<rect x="256" y="124" width="159.3" height="12" rx="3" fill="#66e1cc"/>
+<text x="480" y="136" font-size="17">96.7 ms</text>
+<rect x="595" y="124" width="24.3" height="12" rx="3" fill="#f5c671"/>
+<text x="661" y="136" font-size="17">14.8 ms</text>
+<text x="796" y="136" font-size="18">16.02 MiB</text>
 <path d="M34 158H966" stroke="#28333e"/>
 <text x="34" y="189" font-size="18">128.2 MiB</text>
-<rect x="256" y="177" width="126.3" height="12" rx="3" fill="#66e1cc"/>
-<text x="480" y="189" font-size="17">217.7 ms</text>
-<rect x="595" y="177" width="12.3" height="12" rx="3" fill="#f5c671"/>
-<text x="661" y="189" font-size="17">21.2 ms</text>
-<text x="796" y="189" font-size="18">15.78 MiB</text>
+<rect x="256" y="177" width="163.9" height="12" rx="3" fill="#66e1cc"/>
+<text x="480" y="189" font-size="17">99.4 ms</text>
+<rect x="595" y="177" width="27.8" height="12" rx="3" fill="#f5c671"/>
+<text x="661" y="189" font-size="17">16.9 ms</text>
+<text x="796" y="189" font-size="18">16.02 MiB</text>
 <path d="M34 211H966" stroke="#28333e"/>
 <text x="34" y="242" font-size="18">5 GiB · sparse</text>
-<rect x="256" y="230" width="102.9" height="12" rx="3" fill="#66e1cc"/>
-<text x="480" y="242" font-size="17">177.3 ms</text>
-<rect x="595" y="230" width="12.1" height="12" rx="3" fill="#f5c671"/>
-<text x="661" y="242" font-size="17">20.9 ms</text>
-<text x="796" y="242" font-size="18">15.77 MiB</text>
+<rect x="256" y="230" width="160.1" height="12" rx="3" fill="#66e1cc"/>
+<text x="480" y="242" font-size="17">97.2 ms</text>
+<rect x="595" y="230" width="27.4" height="12" rx="3" fill="#f5c671"/>
+<text x="661" y="242" font-size="17">16.6 ms</text>
+<text x="796" y="242" font-size="18">16.02 MiB</text>
 <text x="34" y="292" fill="#9aabba" font-size="15">Windows 11 x64   /   Medians of 12 warm launches per file   /   Times include window capture</text></g></svg>

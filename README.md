@@ -3,6 +3,7 @@
 [![Windows build](https://github.com/Majkey25/Skimflare/actions/workflows/windows.yml/badge.svg)](https://github.com/Majkey25/Skimflare/actions/workflows/windows.yml)
 [![Latest release](https://img.shields.io/github/v/release/Majkey25/Skimflare?color=067669)](https://github.com/Majkey25/Skimflare/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-2563eb)](https://github.com/Majkey25/Skimflare/releases/latest)
+[![Blood 0.0.30](https://img.shields.io/badge/Blood-0.0.30-a43550)](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 [![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
 **Find the last error in a multi-gigabyte log straight from File Explorer.** Select a file, choose **Preview with Skimflare**, then press **E**. The preview reads backward until it finds `ERROR` and shows the surrounding records.
@@ -12,6 +13,8 @@
 ![Skimflare highlights the last ERROR and its neighboring records at the end of a synthetic 5 GiB log.](docs/last.png)
 
 ## Install
+
+Skimflare runs on x64 Windows with the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe) version 14.40 or later. The ZIP and portable download contain the same executable. You do not need a compiler to use it.
 
 1. Download the ZIP and extract it to a new folder. The release includes SHA-256 checksums. The executable and script are unsigned.
 2. Open PowerShell in that folder. Review the script and run `./setup.ps1`. The script adds a Start menu shortcut and a file menu command for the current user.
@@ -26,7 +29,10 @@ To update, close the preview and run setup from the new extracted folder. To rem
 | Action | Key or control |
 | --- | --- |
 | Find the last uppercase `ERROR` | E |
+| Find the last uppercase `WARN` | W |
 | Find exact text, including case | Ctrl + F, then Enter |
+| Change Find mode | Ctrl + M or click the mode beside the query |
+| Jump to a byte offset | Ctrl + G, then a decimal number or a value like `0x1000` |
 | Next or previous match | Enter or Shift + Enter while Find is open |
 | Follow a growing log | L or Follow |
 | Start or tail | Home or End |
@@ -37,14 +43,24 @@ To update, close the preview and run setup from the new extracted folder. To rem
 | Choose another file | Ctrl + O or drop a file |
 | Close Find, then the window | Esc |
 
-The left column shows byte offsets in hexadecimal. Search wraps. Esc cancels an active search. Follow checks file size, modification time and identity every 700 ms, including when a log rotates. Reopen a file to refresh same-size edits.
+The left column shows byte offsets in hexadecimal. Search wraps. Esc cancels an active search. Follow checks file size, modification time and identity every 700 ms, including when a log rotates. Press F5 to reopen a file after an in-place edit.
 
 ![Text preview with colored severity levels, byte offsets and the navigation bar](docs/start.png)
+
+## Find the bytes behind a message
+
+Press **Ctrl + F**. Switch from **Exact** to **Ignore case** for ASCII case folding, or to **Hex bytes** to search for a byte sequence. For example, `45 52 52 4F 52` finds the bytes for `ERROR`. Spaces between pairs are optional. Hex search switches the preview to hex view. Press **Esc**, then **H** to return to text.
+
+![A match beginning in the last byte of a hex row and continuing on the next row](docs/bytes.png)
+
+Use **Ctrl + G** to inspect an offset from a crash report. Offsets start at zero. The viewer switches to hex and highlights the row containing the requested byte, even inside a multibyte character.
+
+![Go to byte jumps to offset 0x13FFFFF00 on a 5 GiB log](docs/goto.png)
 
 ## What it opens
 
 - Logs, source code, JSON, CSV and plain text use a window of bytes around the current position. Text wraps, including a single line that spans the file. UTF-8 and BOM-marked UTF-16 are supported. Invalid text can show replacement characters. CSV and JSON stay in source form.
-- Binary files open in hex view when the first 8 KiB contain NULs or enough control bytes. Press H to override detection. Find accepts literal text. Hex byte patterns are unsupported.
+- Binary files open in hex view when the first 8 KiB contain NULs or enough control bytes. Press H to override detection. Literal search still uses the detected text encoding in hex view. For binary files it uses UTF-8. Choose Hex bytes to search raw bytes.
 - PDF pages and image previews use Windows decoders. Image formats include PNG, JPEG, BMP and the first frame of GIF and TIFF. HEIC and WebP depend on installed codecs. Images above 120 megapixels are rejected. Transparent pixels appear over white.
 
 ![The second page of the two-page synthetic PDF rendered by Windows](docs/pdf2.png)
@@ -55,7 +71,9 @@ This is a read-only viewer for local files. It has no editing, Office rendering,
 
 ## Why this design
 
-[PowerToys Peek](https://learn.microsoft.com/en-us/windows/powertoys/peek) and [QuickLook](https://github.com/QL-Win/QuickLook) inspired the workflow. A [Peek report about large source files](https://github.com/microsoft/PowerToys/issues/53244) motivated the design. Skimflare is an independent Rust implementation. It uses Win32 to draw the visible text and scans in 256 KiB blocks. It does not include PowerToys or QuickLook code.
+[PowerToys Peek](https://learn.microsoft.com/en-us/windows/powertoys/peek) and [QuickLook](https://github.com/QL-Win/QuickLook) inspired the workflow. A [Peek report about large source files](https://github.com/microsoft/PowerToys/issues/53244) motivated the design. Skimflare does not include PowerToys or QuickLook code.
+
+Blood builds the Windows executable. The [Blood engine](engine) decodes text, lays out rows, maps input to commands and searches in both directions. The [C++ adapter](native) connects the engine to file handles, the Win32 window, GDI and Windows media decoders. Version 2 removes the Rust and Cargo build. No indexer or service runs after you close the window.
 
 ![Measured launch and navigation times and peak working set for three synthetic logs](docs/results.svg)
 
@@ -63,12 +81,11 @@ The chart covers text preview on one Windows PC. The 5 GiB fixture is sparse. Im
 
 ## Build
 
-Use stable Rust for x86-64 Windows MSVC, the Visual Studio C++ build tools and the Windows SDK.
+Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), LLVM and an x64 Visual Studio developer shell with the Windows SDK. See the [build and test guide](docs/development.md).
 
 ```powershell
-cargo fmt --check
-cargo test --release --locked
-cargo build --release --locked
+./build.ps1 -Verify -Package
+blood test --engine native --release
 ```
 
 [MIT license](LICENSE). Contributions should include a small synthetic example and the expected result.
